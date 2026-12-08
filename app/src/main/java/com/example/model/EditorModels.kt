@@ -26,6 +26,7 @@ enum class TrackType(val label: String) {
     AUDIO("Audio"),
     IMAGE("Image"),
     TEXT("Text"),
+    SUBTITLE("Subtitle"),
     OVERLAY("Overlay"),
     EFFECT("Effects")
 }
@@ -507,6 +508,7 @@ data class TimelineTrack(
     val volume: Float = 1f,
     val pan: Float = 0f,
     val gainDb: Float = 0f,
+    val heightDp: Float = 52f,
     val orderIndex: Int = 0
 )
 

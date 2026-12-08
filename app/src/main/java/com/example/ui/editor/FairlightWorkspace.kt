@@ -602,10 +602,12 @@ private fun FairlightAudioTimelineSection(
                 ) {
                     items(audioTracks, key = { it.id }) { track ->
                         val trackClips = project.clips.filter { it.trackId == track.id }.sortedBy { it.startMs }
+                        val rowHeightDp = track.heightDp.coerceIn(58f, 110f)
+                        val rowStepPx = with(density) { (rowHeightDp + 4f).dp.toPx() }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(64.dp)
+                                .height(rowHeightDp.dp)
                         ) {
                             // Left Fixed Track Header (M / S / Lock / Group / Bus)
                             Surface(
@@ -716,6 +718,8 @@ private fun FairlightAudioTimelineSection(
                                     }
                             ) {
                                 val scrollPx = viewportState.scrollOffsetPx
+                                val latestAudioTracks by rememberUpdatedState(audioTracks)
+                                val latestRowStepPx by rememberUpdatedState(rowStepPx)
                                 trackClips.forEach { clip ->
                                     val clipStartPx = TimelineMath.timeToPx(clip.startMs, pxPerMs) - scrollPx
                                     val widthDp = ((clip.durationMs / 1000f) * dpPerSec).coerceAtLeast(62f).dp
@@ -742,8 +746,10 @@ private fun FairlightAudioTimelineSection(
                                                     var accumX = 0f
                                                     var accumY = 0f
                                                     var totalDx = 0f
+                                                    var totalDy = 0f
                                                     val slop = viewConfiguration.touchSlop
                                                     val initial = latestClip
+                                                    val initialAudioIdx = latestAudioTracks.indexOfFirst { it.id == initial.trackId }
                                                     while (true) {
                                                         val event = awaitPointerEvent(PointerEventPass.Main)
                                                         if (event.changes.count { it.pressed } >= 2) break
@@ -754,24 +760,33 @@ private fun FairlightAudioTimelineSection(
                                                         if (!dragging) {
                                                             accumX += kotlin.math.abs(delta.x)
                                                             accumY += kotlin.math.abs(delta.y)
-                                                            if (accumX > slop && accumX > accumY * 1.2f) {
+                                                            if (accumX > slop || accumY > slop * 1.35f) {
                                                                 dragging = true
                                                                 viewportState.interactionMode = TimelineInteractionMode.DRAGGING_CLIP
                                                                 viewModel.updateClipTimelineDirect(initial.id, initial.startMs, initial.durationMs, initial.sourceTrimStartMs, true)
-                                                            } else if (accumY > slop && accumY >= accumX) {
-                                                                break
                                                             }
                                                         }
-                                                        if (dragging && delta.x != 0f) {
+                                                        if (dragging && (delta.x != 0f || delta.y != 0f)) {
                                                             active.consume()
                                                             totalDx += delta.x
+                                                            totalDy += delta.y
                                                             val deltaMs = (totalDx / latestPxPerMs.coerceAtLeast(0.0001f)).toLong()
+                                                            val rowDelta = (totalDy / latestRowStepPx.coerceAtLeast(48f)).roundToInt()
+                                                            var targetAudioTrackId: String? = null
+                                                            if (rowDelta != 0 && initialAudioIdx >= 0) {
+                                                                val tracks = latestAudioTracks
+                                                                val candidate = tracks.getOrNull((initialAudioIdx + rowDelta).coerceIn(0, tracks.lastIndex))
+                                                                if (candidate != null && candidate.id != latestClip.trackId && !candidate.locked) {
+                                                                    targetAudioTrackId = candidate.id
+                                                                }
+                                                            }
                                                             viewModel.updateClipTimelineDirect(
                                                                 initial.id,
                                                                 (initial.startMs + deltaMs).coerceAtLeast(0L),
                                                                 initial.durationMs,
                                                                 initial.sourceTrimStartMs,
-                                                                false
+                                                                false,
+                                                                targetAudioTrackId
                                                             )
                                                         }
                                                     }

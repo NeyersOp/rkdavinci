@@ -31,6 +31,7 @@ import com.example.media.EffectDefinition
 import com.example.media.EffectsRegistry
 import com.example.media.ExportState
 import com.example.media.MediaImportEngine
+import com.example.media.MultitrackTimelineEngine
 import com.example.media.RealExportEngine
 import com.example.media.ScopeData
 import com.example.media.StudioTemplateDefinition
@@ -41,6 +42,7 @@ import com.example.model.AppliedEffectInstance
 import com.example.model.AspectRatioOption
 import com.example.model.AudioSettingsData
 import com.example.model.AudioVolumePoint
+import com.example.model.BlendModeOption
 import com.example.model.ExportQueueJob
 import com.example.model.MasterAudioBusState
 import com.example.model.ColorCompareMode
@@ -1114,14 +1116,16 @@ class EditorViewModel(
     }
 
     /**
-     * Direct interactive clip move/trim update (supports live 60fps dragging with single undo commit).
+     * Direct interactive clip move/trim update (supports live 60fps dragging with single undo commit,
+     * cross-track snapping, grouped companion movement, and optional vertical track changes).
      */
     fun updateClipTimelineDirect(
         clipId: String,
         newStartMs: Long,
         newDurationMs: Long,
         newSourceTrimStartMs: Long,
-        recordUndo: Boolean
+        recordUndo: Boolean,
+        targetTrackId: String? = null
     ) {
         val target = _project.value.clips.firstOrNull { it.id == clipId } ?: return
         val trackLocked = _project.value.tracks.firstOrNull { it.id == target.trackId }?.locked == true
@@ -1129,35 +1133,95 @@ class EditorViewModel(
             if (recordUndo) showStatus("Track is locked. Unlock to move or trim clips.")
             return
         }
-        val snappedStart = if (_project.value.snapEnabled && !recordUndo) {
-            snapClipStart(newStartMs.coerceAtLeast(0L), clipId)
+
+        val isTrimming = newDurationMs != target.durationMs || newSourceTrimStartMs != target.sourceTrimStartMs
+        if (isTrimming) {
+            mutateProject(recordUndo = recordUndo) { proj ->
+                proj.copy(
+                    clips = proj.clips.map { c ->
+                        if (c.id == clipId) {
+                            c.copy(
+                                startMs = newStartMs.coerceAtLeast(0L),
+                                durationMs = newDurationMs.coerceAtLeast(200L),
+                                sourceTrimStartMs = newSourceTrimStartMs.coerceAtLeast(0L)
+                            )
+                        } else c
+                    }
+                )
+            }
         } else {
-            newStartMs.coerceAtLeast(0L)
-        }
-        mutateProject(recordUndo = recordUndo) { proj ->
-            proj.copy(
-                clips = proj.clips.map { c ->
-                    if (c.id == clipId) {
-                        c.copy(
-                            startMs = snappedStart,
-                            durationMs = newDurationMs.coerceAtLeast(200L),
-                            sourceTrimStartMs = newSourceTrimStartMs.coerceAtLeast(0L)
-                        )
-                    } else c
-                }
-            )
+            mutateProject(recordUndo = recordUndo) { proj ->
+                MultitrackTimelineEngine.moveClip(
+                    project = proj,
+                    clipId = clipId,
+                    desiredStartMs = newStartMs,
+                    targetTrackId = targetTrackId,
+                    playheadMs = _playheadMs.value,
+                    zoom = _timelineZoom.value,
+                    applySnap = !recordUndo,
+                    applyMagnetic = false
+                )
+            }
         }
     }
 
-    private fun snapClipStart(candidateStartMs: Long, movingClipId: String): Long {
-        val threshold = (120f / _timelineZoom.value).toLong().coerceIn(35L, 180L)
-        if (kotlin.math.abs(candidateStartMs - _playheadMs.value) <= threshold) return _playheadMs.value
-        for (clip in _project.value.clips) {
-            if (clip.id == movingClipId) continue
-            if (kotlin.math.abs(candidateStartMs - clip.startMs) <= threshold) return clip.startMs
-            if (kotlin.math.abs(candidateStartMs - clip.endMs) <= threshold) return clip.endMs
+    fun moveClipToTrack(clipId: String, targetTrackId: String, newStartMs: Long? = null) {
+        val clip = _project.value.clips.firstOrNull { it.id == clipId } ?: return
+        val targetTrack = _project.value.tracks.firstOrNull { it.id == targetTrackId } ?: return
+        if (targetTrack.locked) {
+            showStatus("Target track '${targetTrack.name}' is locked.")
+            return
         }
-        return candidateStartMs
+        if (!MultitrackTimelineEngine.canTrackAcceptClip(targetTrack.type, clip)) {
+            showStatus("Cannot move ${clip.trackType.lowercase()} clip onto ${targetTrack.type.lowercase()} track.")
+            return
+        }
+        mutateProject { proj ->
+            MultitrackTimelineEngine.moveClip(
+                project = proj,
+                clipId = clipId,
+                desiredStartMs = newStartMs ?: clip.startMs,
+                targetTrackId = targetTrackId,
+                playheadMs = _playheadMs.value,
+                zoom = _timelineZoom.value,
+                applySnap = true,
+                applyMagnetic = proj.magneticTimeline
+            )
+        }
+        showStatus("Moved '${clip.title}' to ${targetTrack.name}.")
+    }
+
+    fun moveSelectedClipToAdjacentTrack(moveUp: Boolean) {
+        val clip = getSelectedClip() ?: return
+        val ordered = _project.value.tracks.sortedBy { it.orderIndex }
+        val currentIdx = ordered.indexOfFirst { it.id == clip.trackId }
+        if (currentIdx < 0) return
+        val candidates = if (moveUp) {
+            (currentIdx - 1 downTo 0).map { ordered[it] }
+        } else {
+            (currentIdx + 1..ordered.lastIndex).map { ordered[it] }
+        }
+        val target = candidates.firstOrNull { !it.locked && MultitrackTimelineEngine.canTrackAcceptClip(it.type, clip) }
+        if (target != null) {
+            moveClipToTrack(clip.id, target.id)
+        } else {
+            showStatus("No compatible unlocked track ${if (moveUp) "above" else "below"}.")
+        }
+    }
+
+    fun setSelectedClipDuration(durationMs: Long) {
+        updateSelectedClip { clip ->
+            val maxDur = if (clip.isImage || clip.trackType == TrackType.TEXT.name || clip.trackType == TrackType.SUBTITLE.name || clip.trackType == TrackType.EFFECT.name) {
+                120_000L
+            } else {
+                (clip.sourceDurationMs - clip.sourceTrimStartMs).coerceAtLeast(clip.durationMs).coerceAtLeast(300L)
+            }
+            clip.copy(durationMs = durationMs.coerceIn(300L, maxDur))
+        }
+    }
+
+    fun setSelectedClipBlendMode(blendMode: BlendModeOption) {
+        updateSelectedClip { it.copy(blendMode = blendMode.name) }
     }
 
     fun rotateSelectedClip90() {
@@ -1519,17 +1583,37 @@ class EditorViewModel(
 
     // ---- Multitrack Management ----
 
-    fun addTrack(type: TrackType) {
+    fun addTrack(type: TrackType, customName: String? = null) {
+        var createdName = ""
         mutateProject { proj ->
-            val count = proj.tracks.count { it.type == type.name } + 1
-            val prefix = type.label.first().uppercaseChar()
-            val newTrack = TimelineTrack(
-                name = "$prefix$count ${type.label}",
-                type = type.name,
-                orderIndex = proj.tracks.size
-            )
-            proj.copy(tracks = proj.tracks + newTrack)
+            val (updated, created) = MultitrackTimelineEngine.addTrack(proj, type, customName)
+            createdName = created.name
+            updated
         }
+        if (createdName.isNotBlank()) showStatus("Added track '$createdName'.")
+    }
+
+    fun deleteTrack(trackId: String) {
+        if (_project.value.tracks.size <= 1) {
+            showStatus("At least one track must remain on the timeline.")
+            return
+        }
+        val trackName = _project.value.tracks.firstOrNull { it.id == trackId }?.name ?: "Track"
+        mutateProject { proj -> MultitrackTimelineEngine.deleteTrack(proj, trackId) }
+        if (_project.value.clips.none { it.id == _selectedClipId.value }) {
+            _selectedClipId.value = null
+        }
+        showStatus("Deleted track '$trackName'.")
+    }
+
+    fun duplicateTrack(trackId: String) {
+        var clonedName = ""
+        mutateProject { proj ->
+            val (updated, cloned) = MultitrackTimelineEngine.duplicateTrack(proj, trackId)
+            clonedName = cloned?.name.orEmpty()
+            updated
+        }
+        if (clonedName.isNotBlank()) showStatus("Duplicated track as '$clonedName'.")
     }
 
     fun toggleTrackVisible(trackId: String) {
@@ -1552,22 +1636,61 @@ class EditorViewModel(
 
     fun renameTrack(trackId: String, newName: String) {
         val clean = newName.trim().ifBlank { return }
-        mutateProject { proj ->
-            proj.copy(tracks = proj.tracks.map { if (it.id == trackId) it.copy(name = clean.take(28)) else it })
-        }
+        mutateProject { proj -> MultitrackTimelineEngine.renameTrack(proj, trackId, clean) }
+        showStatus("Renamed track to '${clean.take(28)}'.")
     }
 
     fun reorderTrack(trackId: String, moveUp: Boolean) {
         mutateProject { proj ->
-            val list = proj.tracks.sortedBy { it.orderIndex }.toMutableList()
+            val list = proj.tracks.sortedBy { it.orderIndex }
             val idx = list.indexOfFirst { it.id == trackId }
             val targetIdx = if (moveUp) idx - 1 else idx + 1
             if (idx >= 0 && targetIdx in list.indices) {
-                val item = list.removeAt(idx)
-                list.add(targetIdx, item)
-                proj.copy(tracks = list.mapIndexed { i, t -> t.copy(orderIndex = i) })
+                MultitrackTimelineEngine.reorderTrackToIndex(proj, trackId, targetIdx)
             } else proj
         }
+    }
+
+    fun reorderTrackToIndex(trackId: String, targetIndex: Int) {
+        mutateProject { proj -> MultitrackTimelineEngine.reorderTrackToIndex(proj, trackId, targetIndex) }
+    }
+
+    fun setTrackHeight(trackId: String, heightDp: Float) {
+        mutateProject(recordUndo = false) { proj ->
+            MultitrackTimelineEngine.setTrackHeight(proj, trackId, heightDp)
+        }
+    }
+
+    fun adjustAllTrackHeights(deltaDp: Float) {
+        mutateProject(recordUndo = false) { proj ->
+            MultitrackTimelineEngine.adjustAllTrackHeights(proj, deltaDp)
+        }
+    }
+
+    fun addSubtitleClip(text: String = "Subtitle Caption", durationMs: Long = 3500L) {
+        val subTrack = _project.value.tracks.firstOrNull { it.type == TrackType.SUBTITLE.name } ?: run {
+            addTrack(TrackType.SUBTITLE)
+            _project.value.tracks.firstOrNull { it.type == TrackType.SUBTITLE.name }
+        } ?: return
+        val clip = TimelineClip(
+            trackId = subTrack.id,
+            trackType = TrackType.SUBTITLE.name,
+            title = text.take(22),
+            startMs = _playheadMs.value,
+            durationMs = durationMs.coerceAtLeast(500L),
+            sourceDurationMs = durationMs.coerceAtLeast(500L),
+            offsetY = 0.36f,
+            textStyle = TextStyleData(
+                content = text,
+                presetName = "Subtitle",
+                fontSizeSp = 20f,
+                backgroundArgb = 0xAA0A0A0CL,
+                animation = TextAnimationPreset.FADE.name
+            )
+        )
+        mutateProject { it.copy(clips = it.clips + clip) }
+        _selectedClipId.value = clip.id
+        showStatus("Added subtitle on ${subTrack.name}.")
     }
 
     // ---- Fusion Node Workspace ----
@@ -3248,10 +3371,24 @@ class EditorViewModel(
     }
 
     fun groupClip(clipId: String, groupName: String = "Group 1") {
-        mutateProject { proj ->
-            proj.copy(clips = proj.clips.map { c -> if (c.id == clipId) c.copy(groupId = groupName) else c })
+        val target = _project.value.clips.firstOrNull { it.id == clipId } ?: return
+        if (!target.groupId.isNullOrBlank()) {
+            ungroupClip(clipId)
+            return
         }
-        showStatus("Grouped clip under '$groupName'.")
+        mutateProject { proj ->
+            // Group selected clip with any overlapping clip at playhead if available, otherwise tag clip under groupName
+            val companions = proj.clips.filter { c ->
+                c.id == clipId || (c.startMs < target.endMs && c.endMs > target.startMs && c.trackId != target.trackId)
+            }.take(3).map { it.id }.toSet()
+            proj.copy(clips = proj.clips.map { c -> if (c.id in companions) c.copy(groupId = groupName) else c })
+        }
+        showStatus("Grouped clips under '$groupName'.")
+    }
+
+    fun ungroupClip(clipId: String) {
+        mutateProject { proj -> MultitrackTimelineEngine.ungroupClip(proj, clipId) }
+        showStatus("Ungrouped clips.")
     }
 
     fun toggleLinkAudio(clipId: String) {
@@ -3286,14 +3423,7 @@ class EditorViewModel(
     }
 
     fun addImageTrack() {
-        val count = _project.value.tracks.count { it.type == TrackType.OVERLAY.name } + 1
-        val newTrack = TimelineTrack(
-            name = "Image $count",
-            type = TrackType.OVERLAY.name,
-            orderIndex = _project.value.tracks.size
-        )
-        mutateProject { it.copy(tracks = it.tracks + newTrack) }
-        showStatus("Added Image track '${newTrack.name}'.")
+        addTrack(TrackType.IMAGE)
     }
 
     fun addMarkerAt(timeMs: Long, label: String = "") {

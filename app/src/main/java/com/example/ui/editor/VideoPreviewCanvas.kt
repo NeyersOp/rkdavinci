@@ -132,12 +132,21 @@ import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.os.Build
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.unit.IntSize
 import com.example.media.AdaptivePreviewScaler
 import com.example.media.ColorPerformanceStats
 import com.example.media.DecodedFrameCache
+import com.example.media.MultitrackTimelineEngine
 import com.example.media.RKeidtColorGlEffect
+import com.example.media.ResolvedVisualLayer
 import com.example.media.ThermalMonitor
+import com.example.media.VisualLayerRole
+import com.example.model.BlendModeOption
 import com.example.model.ColorGradeState
 import com.example.model.MaskBrushStroke
 import com.example.model.PowerWindowState
@@ -228,47 +237,39 @@ fun VideoPreviewCanvas(
         }.map { it.id }.toSet()
     }
 
-    val activeVideoClip = remember(project.clips, visibleTrackIds, playheadMs) {
-        project.clips.firstOrNull {
-            it.trackType == TrackType.VIDEO.name &&
-                it.trackId in visibleTrackIds &&
-                playheadMs in it.startMs..it.endMs
-        } ?: project.clips.firstOrNull {
-            it.trackType == TrackType.VIDEO.name && it.trackId in visibleTrackIds
+    // True multitrack visual Z-order resolution (bottom-to-top: Base Video -> Secondary Video / Image / Overlay -> Text & Subtitles -> Adjustment Layer)
+    val resolvedVisualLayers = remember(project.tracks, project.clips, playheadMs) {
+        MultitrackTimelineEngine.resolveVisualLayersAt(project, playheadMs)
+    }
+
+    val activeVideoClip = remember(resolvedVisualLayers, project.clips, visibleTrackIds) {
+        resolvedVisualLayers.firstOrNull { it.role == VisualLayerRole.BASE_VIDEO }?.clip
+            ?: project.clips.firstOrNull {
+                (it.trackType == TrackType.VIDEO.name || it.trackType == TrackType.IMAGE.name) &&
+                    it.trackId in visibleTrackIds
+            }
+    }
+
+    val activeOverlayLayers = remember(resolvedVisualLayers) {
+        resolvedVisualLayers.filter {
+            it.role == VisualLayerRole.SECONDARY_VIDEO || it.role == VisualLayerRole.IMAGE_OVERLAY
         }
     }
 
-    val activeAudioClip = remember(project.clips, mutedTrackIds, playheadMs) {
-        project.clips.firstOrNull {
-            it.trackType == TrackType.AUDIO.name &&
-                it.trackId !in mutedTrackIds &&
-                playheadMs in it.startMs..it.endMs
-        }
+    val activeTextLayers = remember(resolvedVisualLayers) {
+        resolvedVisualLayers.filter { it.role == VisualLayerRole.TEXT_SUBTITLE }
     }
 
-    val activeTextClips = remember(project.clips, visibleTrackIds, playheadMs) {
-        project.clips.filter {
-            it.trackType == TrackType.TEXT.name &&
-                it.trackId in visibleTrackIds &&
-                playheadMs in it.startMs..it.endMs
-        }
+    val activeEffectLayer = remember(resolvedVisualLayers) {
+        resolvedVisualLayers.lastOrNull { it.role == VisualLayerRole.ADJUSTMENT_LAYER }?.clip
     }
 
-    val activeOverlayClips = remember(project.clips, visibleTrackIds, playheadMs) {
-        project.clips.filter {
-            it.trackType == TrackType.OVERLAY.name &&
-                it.trackId in visibleTrackIds &&
-                playheadMs in it.startMs..it.endMs
-        }
+    // Resolve all concurrent audible audio tracks (respecting Mute, Solo, and Master Mute)
+    val audibleAudioClips = remember(project.tracks, project.clips, project.masterAudioBus.masterMuted, playheadMs) {
+        MultitrackTimelineEngine.resolveAudibleAudioClipsAt(project, playheadMs)
     }
-
-    val activeEffectLayer = remember(project.clips, visibleTrackIds, playheadMs) {
-        project.clips.firstOrNull {
-            it.trackType == TrackType.EFFECT.name &&
-                it.trackId in visibleTrackIds &&
-                playheadMs in it.startMs..it.endMs
-        }
-    }
+    val activeAudioClip = audibleAudioClips.getOrNull(0)?.first
+    val secondaryAudioClip = audibleAudioClips.getOrNull(1)?.first
 
     val effectiveGrade: ColorGradeState = remember(liveColorGrade, activeVideoClip?.clipColorGrade, project.colorGrade) {
         liveColorGrade ?: activeVideoClip?.clipColorGrade ?: project.colorGrade
@@ -281,11 +282,16 @@ fun VideoPreviewCanvas(
     val cropRectRef = remember { AtomicReference(floatArrayOf(0f, 0f, 1f, 1f)) }
     val videoAudioRef = remember { AtomicReference(AudioSettingsData()) }
     val musicAudioRef = remember { AtomicReference(AudioSettingsData()) }
+    val secondaryAudioRef = remember { AtomicReference(AudioSettingsData()) }
     val masterBusRef = remember { AtomicReference(MasterAudioBusState()) }
     val musicTrackVolRef = remember { AtomicReference(1f) }
     val musicTrackGainRef = remember { AtomicReference(0f) }
     val musicTrackPanRef = remember { AtomicReference(0f) }
     val musicClipDurRef = remember { AtomicReference(0L) }
+    val secTrackVolRef = remember { AtomicReference(1f) }
+    val secTrackGainRef = remember { AtomicReference(0f) }
+    val secTrackPanRef = remember { AtomicReference(0f) }
+    val secClipDurRef = remember { AtomicReference(0L) }
 
     gradeRef.set(effectiveGrade)
     compareRef.set(colorCompareMode)
@@ -300,14 +306,22 @@ fun VideoPreviewCanvas(
     )
     videoAudioRef.set(activeVideoClip?.audio ?: AudioSettingsData())
     musicAudioRef.set(activeAudioClip?.audio ?: AudioSettingsData())
+    secondaryAudioRef.set(secondaryAudioClip?.audio ?: AudioSettingsData())
     masterBusRef.set(project.masterAudioBus)
     val activeAudioTrack = remember(project.tracks, activeAudioClip?.trackId) {
         project.tracks.firstOrNull { it.id == activeAudioClip?.trackId }
+    }
+    val secondaryAudioTrack = remember(project.tracks, secondaryAudioClip?.trackId) {
+        project.tracks.firstOrNull { it.id == secondaryAudioClip?.trackId }
     }
     musicTrackVolRef.set(activeAudioTrack?.volume ?: 1f)
     musicTrackGainRef.set(activeAudioTrack?.gainDb ?: 0f)
     musicTrackPanRef.set(activeAudioTrack?.pan ?: 0f)
     musicClipDurRef.set(activeAudioClip?.durationMs ?: 0L)
+    secTrackVolRef.set(secondaryAudioTrack?.volume ?: 1f)
+    secTrackGainRef.set(secondaryAudioTrack?.gainDb ?: 0f)
+    secTrackPanRef.set(secondaryAudioTrack?.pan ?: 0f)
+    secClipDurRef.set(secondaryAudioClip?.durationMs ?: 0L)
 
     val videoPlayer = remember {
         val rf = object : DefaultRenderersFactory(context) {
@@ -363,6 +377,32 @@ fun VideoPreviewCanvas(
                             trackPanProvider = { musicTrackPanRef.get() },
                             clipDurationMsProvider = { musicClipDurRef.get() },
                             publishLiveMeters = true
+                        )
+                    )
+                )
+                .build()
+        }
+        ExoPlayer.Builder(context, rf).build().apply {
+            repeatMode = ExoPlayer.REPEAT_MODE_OFF
+        }
+    }
+    val secondaryAudioPlayer = remember {
+        val rf = object : DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                context: android.content.Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink = DefaultAudioSink.Builder(context)
+                .setAudioProcessors(
+                    arrayOf(
+                        FairlightMedia3AudioProcessor(
+                            settingsProvider = { secondaryAudioRef.get() },
+                            masterProvider = { masterBusRef.get() },
+                            trackVolumeProvider = { secTrackVolRef.get() },
+                            trackGainDbProvider = { secTrackGainRef.get() },
+                            trackPanProvider = { secTrackPanRef.get() },
+                            clipDurationMsProvider = { secClipDurRef.get() },
+                            publishLiveMeters = false
                         )
                     )
                 )
@@ -474,6 +514,7 @@ fun VideoPreviewCanvas(
         onDispose {
             videoPlayer.release()
             audioPlayer.release()
+            secondaryAudioPlayer.release()
         }
     }
 
@@ -503,10 +544,31 @@ fun VideoPreviewCanvas(
         }
     }
 
-    LaunchedEffect(isPlaying, activeVideoClip?.speed, activeVideoClip?.audio?.volume, activeAudioClip?.audio?.volume) {
+    LaunchedEffect(secondaryAudioClip?.id, secondaryAudioClip?.mediaPath) {
+        val clip = secondaryAudioClip
+        if (clip != null && clip.mediaPath.isNotBlank() && File(clip.mediaPath).exists()) {
+            secondaryAudioPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(File(clip.mediaPath))))
+            secondaryAudioPlayer.prepare()
+            val rel = (playheadMs - clip.startMs).coerceIn(0L, clip.durationMs)
+            secondaryAudioPlayer.seekTo(clip.sourceTrimStartMs + rel)
+        } else {
+            secondaryAudioPlayer.stop()
+            secondaryAudioPlayer.clearMediaItems()
+        }
+    }
+
+    LaunchedEffect(
+        isPlaying,
+        activeVideoClip?.speed,
+        activeVideoClip?.audio?.volume,
+        activeAudioClip?.audio?.volume,
+        secondaryAudioClip?.audio?.volume,
+        project.masterAudioBus.masterMuted
+    ) {
+        val masterMuted = project.masterAudioBus.masterMuted
         val vClip = activeVideoClip
         if (vClip != null && !vClip.isImage) {
-            val vMuted = vClip.trackId in mutedTrackIds
+            val vMuted = masterMuted || vClip.trackId in mutedTrackIds
             videoPlayer.volume = if (vMuted) 0f else vClip.audio.volume.coerceIn(0f, 1.5f)
             videoPlayer.playbackParameters = PlaybackParameters(vClip.speed.coerceIn(0.25f, 4f))
             videoPlayer.playWhenReady = isPlaying
@@ -514,15 +576,22 @@ fun VideoPreviewCanvas(
             videoPlayer.playWhenReady = false
         }
         val aClip = activeAudioClip
-        if (aClip != null) {
+        if (aClip != null && !masterMuted) {
             audioPlayer.volume = aClip.audio.volume.coerceIn(0f, 1.5f)
             audioPlayer.playWhenReady = isPlaying
         } else {
             audioPlayer.playWhenReady = false
         }
+        val sClip = secondaryAudioClip
+        if (sClip != null && !masterMuted) {
+            secondaryAudioPlayer.volume = sClip.audio.volume.coerceIn(0f, 1.5f)
+            secondaryAudioPlayer.playWhenReady = isPlaying
+        } else {
+            secondaryAudioPlayer.playWhenReady = false
+        }
     }
 
-    LaunchedEffect(playheadMs, isPlaying, activeVideoClip?.id, activeAudioClip?.id) {
+    LaunchedEffect(playheadMs, isPlaying, activeVideoClip?.id, activeAudioClip?.id, secondaryAudioClip?.id) {
         if (!isPlaying) {
             val seekTolerance = (frameStepMs / 2L).coerceAtLeast(10L)
             activeVideoClip?.let { clip ->
@@ -541,6 +610,15 @@ fun VideoPreviewCanvas(
                     val targetPos = aClip.sourceTrimStartMs + rel
                     if (abs(audioPlayer.currentPosition - targetPos) >= seekTolerance) {
                         audioPlayer.seekTo(targetPos)
+                    }
+                }
+            }
+            secondaryAudioClip?.let { sClip ->
+                if (sClip.mediaPath.isNotBlank()) {
+                    val rel = (playheadMs - sClip.startMs).coerceIn(0L, sClip.durationMs)
+                    val targetPos = sClip.sourceTrimStartMs + rel
+                    if (abs(secondaryAudioPlayer.currentPosition - targetPos) >= seekTolerance) {
+                        secondaryAudioPlayer.seekTo(targetPos)
                     }
                 }
             }
@@ -951,42 +1029,24 @@ fun VideoPreviewCanvas(
                 }
             }
 
-            // Image / Sticker Overlays
-            activeOverlayClips.forEach { ov ->
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .offset { IntOffset((ov.offsetX * 140f).roundToInt(), (ov.offsetY * 140f).roundToInt()) }
-                ) {
-                    if (ov.stickerIcon.isNotBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = RkDeepRedGlow.copy(alpha = 0.8f),
-                            border = BorderStroke(1.dp, RkNeonRed)
-                        ) {
-                            Text(
-                                text = ov.stickerIcon,
-                                fontSize = 26.sp,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                            )
-                        }
-                    } else if (ov.mediaPath.isNotBlank() && File(ov.mediaPath).exists()) {
-                        Image(
-                            painter = rememberAsyncImagePainter(File(ov.mediaPath)),
-                            contentDescription = ov.title,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .size(120.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .alpha(ov.opacity)
-                        )
-                    }
-                }
+            // Multi-Layer Composited Secondary Video, PiP, Image, Transparent PNG & Sticker Overlays (sorted strictly bottom-to-top by Z-order)
+            activeOverlayLayers.forEach { layer ->
+                MultitrackOverlayLayerView(
+                    layer = layer,
+                    playheadMs = playheadMs,
+                    frameStepMs = frameStepMs,
+                    isPlaying = isPlaying,
+                    previewZoom = previewZoom,
+                    previewPan = previewPan,
+                    modifier = Modifier.fillMaxSize()
+                )
             }
 
-            // Active Text Track Titles & Captions
-            activeTextClips.forEach { tc ->
+            // Active Text & Subtitle Track Titles & Captions (sorted bottom-to-top by Z-order)
+            activeTextLayers.forEach { layer ->
+                val tc = layer.clip
                 val style = tc.textStyle ?: return@forEach
+                val isSubtitle = tc.trackType == TrackType.SUBTITLE.name
                 val relFrac = ((playheadMs - tc.startMs).toFloat() / tc.durationMs.coerceAtLeast(300L)).coerceIn(0f, 1f)
                 val anim = runCatching { TextAnimationPreset.valueOf(style.animation) }.getOrDefault(TextAnimationPreset.NONE)
                 val displayText = if (anim == TextAnimationPreset.TYPEWRITER) {
@@ -1003,6 +1063,7 @@ fun VideoPreviewCanvas(
                     "Inter" -> InterFontFamily
                     else -> SpaceGroteskFontFamily
                 }
+                val resolvedOffsetY = if (isSubtitle && tc.offsetY == 0f) 0.58f else tc.offsetY
 
                 Box(
                     modifier = Modifier
@@ -1010,7 +1071,7 @@ fun VideoPreviewCanvas(
                         .offset {
                             IntOffset(
                                 (tc.offsetX * 150f).roundToInt(),
-                                (tc.offsetY * 180f + animSlideY).roundToInt()
+                                (resolvedOffsetY * 180f + animSlideY).roundToInt()
                             )
                         }
                         .graphicsLayer {
@@ -1019,7 +1080,11 @@ fun VideoPreviewCanvas(
                             rotationZ = tc.rotationDeg
                             alpha = animAlpha * tc.opacity
                         }
-                        .background(Color(style.backgroundArgb), RoundedCornerShape(8.dp))
+                        .background(
+                            if (isSubtitle && style.backgroundArgb == 0x66000000L) Color(0xBB08080CL)
+                            else Color(style.backgroundArgb),
+                            RoundedCornerShape(8.dp)
+                        )
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Text(
@@ -1812,6 +1877,164 @@ internal fun StackedEffectsVisualOverlay(
         if (transitionEval.wipeRevealFraction < 0.99f) {
             val coveredX = size.width * transitionEval.wipeRevealFraction
             drawRect(Color.Black, topLeft = Offset(coveredX, 0f), size = Size(size.width - coveredX, size.height))
+        }
+    }
+}
+
+@Composable
+private fun MultitrackOverlayLayerView(
+    layer: ResolvedVisualLayer,
+    playheadMs: Long,
+    frameStepMs: Long,
+    isPlaying: Boolean,
+    previewZoom: Float,
+    previewPan: Offset,
+    modifier: Modifier = Modifier
+) {
+    val ov = layer.clip
+    val kf = remember(ov, playheadMs) { ColorAndScopeEngine.interpolateKeyframes(ov, playheadMs) }
+    val blendMode = remember(ov.blendMode) {
+        when (runCatching { BlendModeOption.valueOf(ov.blendMode) }.getOrDefault(BlendModeOption.NORMAL)) {
+            BlendModeOption.SCREEN -> BlendMode.Screen
+            BlendModeOption.MULTIPLY -> BlendMode.Multiply
+            BlendModeOption.OVERLAY -> BlendMode.Overlay
+            BlendModeOption.ADD -> BlendMode.Plus
+            BlendModeOption.DARKEN -> BlendMode.Darken
+            BlendModeOption.LIGHTEN -> BlendMode.Lighten
+            BlendModeOption.DIFFERENCE -> BlendMode.Difference
+            BlendModeOption.NORMAL -> BlendMode.SrcOver
+        }
+    }
+
+    val cropShape = remember(ov.cropLeft, ov.cropTop, ov.cropRight, ov.cropBottom) {
+        GenericShape { size, _ ->
+            val l = (ov.cropLeft.coerceIn(0f, 0.95f)) * size.width
+            val t = (ov.cropTop.coerceIn(0f, 0.95f)) * size.height
+            val r = (ov.cropRight.coerceIn(0.05f, 1f)) * size.width
+            val b = (ov.cropBottom.coerceIn(0.05f, 1f)) * size.height
+            moveTo(l, t)
+            lineTo(r, t)
+            lineTo(r, b)
+            lineTo(l, b)
+            close()
+        }
+    }
+
+    // Decode secondary video frames or image overlay bitmaps asynchronously on Dispatchers.IO with DecodedFrameCache
+    var layerBitmap by remember(ov.id, ov.mediaPath) { mutableStateOf<Bitmap?>(null) }
+    val bucketStep = if (isPlaying) 100L else frameStepMs.coerceAtLeast(16L)
+    val relMs = (playheadMs - ov.startMs).coerceIn(0L, ov.durationMs)
+    val srcTimeMs = if (ov.isImage) 0L else (ov.sourceTrimStartMs + relMs)
+    val timeBucket = if (ov.isImage) 0L else (srcTimeMs / bucketStep)
+
+    LaunchedEffect(ov.id, ov.mediaPath, ov.isImage, ov.stickerIcon, timeBucket) {
+        if (ov.stickerIcon.isNotBlank() || ov.mediaPath.isBlank() || !File(ov.mediaPath).exists()) {
+            layerBitmap = null
+            return@LaunchedEffect
+        }
+        val cacheKey = "ov|${ov.id}|${ov.mediaPath}|$timeBucket"
+        val cached = DecodedFrameCache.getFrame(cacheKey)
+        if (cached != null && !cached.isRecycled) {
+            layerBitmap = cached
+            return@LaunchedEffect
+        }
+        val decoded = withContext(Dispatchers.IO) {
+            runCatching {
+                if (ov.isImage) {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(ov.mediaPath, bounds)
+                    val maxSrc = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+                    var sample = 1
+                    while (maxSrc / (sample * 2) >= 720) sample *= 2
+                    val opts = BitmapFactory.Options().apply {
+                        inSampleSize = sample
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                    }
+                    BitmapFactory.decodeFile(ov.mediaPath, opts)
+                } else {
+                    val retriever = MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(ov.mediaPath)
+                        val timeUs = srcTimeMs * 1000L
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                            retriever.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 640, 640)
+                                ?: retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                                ?: retriever.getFrameAtTime(0L)
+                        } else {
+                            retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                                ?: retriever.getFrameAtTime(0L)
+                        }
+                    } finally {
+                        runCatching { retriever.release() }
+                    }
+                }
+            }.getOrNull()
+        }
+        if (decoded != null && !decoded.isRecycled) {
+            DecodedFrameCache.putFrame(cacheKey, decoded)
+            layerBitmap = decoded
+        }
+    }
+
+    val isFullFrameSecondary = layer.role == VisualLayerRole.SECONDARY_VIDEO &&
+        ov.scale == 1f && ov.offsetX == 0f && ov.offsetY == 0f
+
+    Box(
+        modifier = modifier
+            .graphicsLayer {
+                compositingStrategy = CompositingStrategy.Offscreen
+                scaleX = kf.scale * kf.scaleX * previewZoom * if (ov.flipH) -1f else 1f
+                scaleY = kf.scale * kf.scaleY * previewZoom * if (ov.flipV) -1f else 1f
+                rotationZ = kf.rotationDeg
+                translationX = (kf.posX * 160f) + previewPan.x
+                translationY = (kf.posY * 160f) + previewPan.y
+                alpha = kf.opacity.coerceIn(0.02f, 1f)
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        if (ov.stickerIcon.isNotBlank()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = RkDeepRedGlow.copy(alpha = 0.85f),
+                border = BorderStroke(1.dp, RkNeonRed)
+            ) {
+                Text(
+                    text = ov.stickerIcon,
+                    fontSize = 26.sp,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+        } else {
+            val bmp = layerBitmap
+            if (bmp != null && !bmp.isRecycled) {
+                val imgBmp = remember(bmp) { bmp.asImageBitmap() }
+                Canvas(
+                    modifier = Modifier
+                        .then(if (isFullFrameSecondary) Modifier.fillMaxSize() else Modifier.fillMaxSize(0.62f))
+                        .clip(cropShape)
+                ) {
+                    val bmpAspect = bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat()
+                    val boxAspect = size.width / size.height.coerceAtLeast(1f)
+                    val drawW: Float
+                    val drawH: Float
+                    if (bmpAspect > boxAspect) {
+                        drawW = size.width
+                        drawH = size.width / bmpAspect
+                    } else {
+                        drawH = size.height
+                        drawW = size.height * bmpAspect
+                    }
+                    val left = ((size.width - drawW) * 0.5f).roundToInt()
+                    val top = ((size.height - drawH) * 0.5f).roundToInt()
+                    drawImage(
+                        image = imgBmp,
+                        dstOffset = IntOffset(left, top),
+                        dstSize = IntSize(drawW.roundToInt().coerceAtLeast(1), drawH.roundToInt().coerceAtLeast(1)),
+                        alpha = kf.opacity.coerceIn(0.02f, 1f),
+                        blendMode = blendMode
+                    )
+                }
+            }
         }
     }
 }

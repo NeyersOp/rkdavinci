@@ -86,6 +86,11 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.UnfoldLess
+import androidx.compose.material.icons.filled.UnfoldMore
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -99,14 +104,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -133,6 +142,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.rememberAsyncImagePainter
 import com.example.R
+import com.example.media.MultitrackTimelineEngine
+import com.example.model.BlendModeOption
 import com.example.model.ProjectData
 import com.example.model.TextAnimationPreset
 import com.example.model.TimelineClip
@@ -197,6 +208,8 @@ fun EditWorkspace(
     var contextEmptyTimeMs by remember { mutableStateOf<Long?>(null) }
     var normalizerClip by remember { mutableStateOf<TimelineClip?>(null) }
     var equalizerClip by remember { mutableStateOf<TimelineClip?>(null) }
+    var trackOptionsTarget by remember { mutableStateOf<TimelineTrack?>(null) }
+    var renameTrackTarget by remember { mutableStateOf<TimelineTrack?>(null) }
 
     val viewportState = rememberTimelineViewportState()
     val density = LocalDensity.current
@@ -273,6 +286,21 @@ fun EditWorkspace(
                         contentDescription = stringResource(R.string.cd_snap_toggle),
                         tint = if (project.snapEnabled) RkNeonRed else RkTextSecondary,
                         modifier = Modifier.size(17.dp)
+                    )
+                }
+                Surface(
+                    onClick = { viewModel.toggleMagneticTimeline() },
+                    shape = RoundedCornerShape(6.dp),
+                    color = if (project.magneticTimeline) RkDeepRedGlow else RkBackground,
+                    border = BorderStroke(1.dp, if (project.magneticTimeline) RkNeonRed else RkBorder),
+                    modifier = Modifier.testTag("timeline_magnetic_button")
+                ) {
+                    Text(
+                        text = "MAG",
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (project.magneticTimeline) RkNeonRed else RkTextSecondary,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 3.dp)
                     )
                 }
 
@@ -452,6 +480,22 @@ fun EditWorkspace(
                     Text("O", fontSize = 10.sp, color = RkTextPrimary, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
                 }
                 IconButton(
+                    onClick = { viewModel.adjustAllTrackHeights(-8f) },
+                    modifier = Modifier
+                        .size(28.dp)
+                        .testTag("timeline_track_height_down")
+                ) {
+                    Icon(Icons.Filled.UnfoldLess, contentDescription = "Decrease track height", tint = RkTextSecondary, modifier = Modifier.size(15.dp))
+                }
+                IconButton(
+                    onClick = { viewModel.adjustAllTrackHeights(8f) },
+                    modifier = Modifier
+                        .size(28.dp)
+                        .testTag("timeline_track_height_up")
+                ) {
+                    Icon(Icons.Filled.UnfoldMore, contentDescription = "Increase track height", tint = RkTextSecondary, modifier = Modifier.size(15.dp))
+                }
+                IconButton(
                     onClick = { viewModel.addOrUpdateKeyframeOnSelectedClip() },
                     modifier = Modifier
                         .size(30.dp)
@@ -501,8 +545,8 @@ fun EditWorkspace(
                 onTapSeek = { viewModel.scrubTo(it, allowSnap = true) },
                 onZoomChange = { viewModel.setZoom(it) },
                 onSelectClip = { viewModel.selectClip(it) },
-                onUpdateClipTimeline = { clipId, startMs, durationMs, sourceTrimStartMs, recordUndo ->
-                    viewModel.updateClipTimelineDirect(clipId, startMs, durationMs, sourceTrimStartMs, recordUndo)
+                onUpdateClipTimeline = { clipId, startMs, durationMs, sourceTrimStartMs, recordUndo, targetTrackId ->
+                    viewModel.updateClipTimelineDirect(clipId, startMs, durationMs, sourceTrimStartMs, recordUndo, targetTrackId)
                 },
                 onLongPressClip = { clip ->
                     viewModel.selectClip(clip.id)
@@ -519,6 +563,8 @@ fun EditWorkspace(
                 onToggleVisible = { viewModel.toggleTrackVisible(it) },
                 onToggleLock = { viewModel.toggleTrackLocked(it) },
                 onToggleMute = { viewModel.toggleTrackMuted(it) },
+                onToggleSolo = { viewModel.toggleTrackSolo(it) },
+                onOpenTrackOptions = { trackOptionsTarget = it },
                 onManageTracks = { viewModel.setInspector(ActiveInspectorPanel.TRACKS_MANAGER) }
             )
 
@@ -665,6 +711,35 @@ fun EditWorkspace(
             onDismiss = { equalizerClip = null }
         )
     }
+
+    trackOptionsTarget?.let { target ->
+        val freshTrack = project.tracks.firstOrNull { it.id == target.id }
+        if (freshTrack == null) {
+            trackOptionsTarget = null
+        } else {
+            TrackOptionsBottomSheet(
+                track = freshTrack,
+                canDelete = project.tracks.size > 1,
+                viewModel = viewModel,
+                onRequestRename = {
+                    trackOptionsTarget = null
+                    renameTrackTarget = freshTrack
+                },
+                onDismiss = { trackOptionsTarget = null }
+            )
+        }
+    }
+
+    renameTrackTarget?.let { target ->
+        RenameTrackDialog(
+            track = target,
+            onConfirm = { newName ->
+                viewModel.renameTrack(target.id, newName)
+                renameTrackTarget = null
+            },
+            onDismiss = { renameTrackTarget = null }
+        )
+    }
 }
 
 @Composable
@@ -712,12 +787,21 @@ private fun MultitrackTimelineView(
     onTapSeek: (Long) -> Unit,
     onZoomChange: (Float) -> Unit,
     onSelectClip: (String) -> Unit,
-    onUpdateClipTimeline: (clipId: String, startMs: Long, durationMs: Long, sourceTrimStartMs: Long, recordUndo: Boolean) -> Unit,
+    onUpdateClipTimeline: (
+        clipId: String,
+        startMs: Long,
+        durationMs: Long,
+        sourceTrimStartMs: Long,
+        recordUndo: Boolean,
+        targetTrackId: String?
+    ) -> Unit,
     onLongPressClip: (TimelineClip) -> Unit,
     onLongPressEmptyTimeline: (Long) -> Unit,
     onToggleVisible: (String) -> Unit,
     onToggleLock: (String) -> Unit,
     onToggleMute: (String) -> Unit,
+    onToggleSolo: (String) -> Unit,
+    onOpenTrackOptions: (TimelineTrack) -> Unit,
     onManageTracks: () -> Unit
 ) {
     val baseDpPerSec = TimelineMath.BASE_DP_PER_SEC
@@ -727,7 +811,7 @@ private fun MultitrackTimelineView(
     val densityPxPerDp = density.density
     val pxPerMs = with(density) { dpPerSec.dp.toPx() / 1000f }
     val contentWidthPx = TimelineMath.timeToPx(timelineMaxMs, pxPerMs)
-    val trackHeaderWidth = 74.dp
+    val trackHeaderWidth = 82.dp
 
     val orderedTracks = remember(project.tracks) { project.tracks.sortedBy { it.orderIndex } }
     val latestPxPerMs by rememberUpdatedState(pxPerMs)
@@ -753,7 +837,13 @@ private fun MultitrackTimelineView(
                         .testTag("timeline_tracks_header"),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("TRACKS", style = MaterialTheme.typography.labelSmall, color = RkSoftRed)
+                    Text(
+                        text = "TRACKS (${orderedTracks.size})",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 9.5.sp,
+                        color = RkSoftRed,
+                        maxLines = 1
+                    )
                 }
 
                 Box(
@@ -785,13 +875,17 @@ private fun MultitrackTimelineView(
                 contentPadding = PaddingValues(vertical = 4.dp)
             ) {
                 items(orderedTracks, key = { it.id }) { track ->
+                    val trackRowHeightDp = track.heightDp.coerceIn(
+                        MultitrackTimelineEngine.MIN_TRACK_HEIGHT_DP,
+                        MultitrackTimelineEngine.MAX_TRACK_HEIGHT_DP
+                    )
                     val trackClips = remember(project.clips, track.id) {
                         project.clips.filter { it.trackId == track.id }.sortedBy { it.startMs }
                     }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp)
+                            .height(trackRowHeightDp.dp)
                     ) {
                         // Left Fixed Track Control Header (completely isolated from timeline pan/zoom)
                         Box(
@@ -805,7 +899,9 @@ private fun MultitrackTimelineView(
                                 track = track,
                                 onToggleVisible = { onToggleVisible(track.id) },
                                 onToggleLock = { onToggleLock(track.id) },
-                                onToggleMute = { onToggleMute(track.id) }
+                                onToggleMute = { onToggleMute(track.id) },
+                                onToggleSolo = { onToggleSolo(track.id) },
+                                onOpenTrackOptions = { onOpenTrackOptions(track) }
                             )
                         }
 
@@ -814,7 +910,10 @@ private fun MultitrackTimelineView(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
-                                .background(RkBackground.copy(alpha = 0.45f))
+                                .background(
+                                    if (!track.visible) RkBackground.copy(alpha = 0.22f)
+                                    else RkBackground.copy(alpha = 0.45f)
+                                )
                                 .clipToBounds()
                                 .timelineCanvasNavigation(
                                     viewportState = viewportState,
@@ -846,6 +945,7 @@ private fun MultitrackTimelineView(
                                 }
                         ) {
                             val scrollPx = viewportState.scrollOffsetPx
+                            val avgRowStepPx = with(density) { (trackRowHeightDp + 4f).dp.toPx() }
                             trackClips.forEach { clip ->
                                 val clipStartPx = TimelineMath.timeToPx(clip.startMs, pxPerMs) - scrollPx
                                 val widthDp = ((clip.durationMs / 1000f) * dpPerSec).coerceAtLeast(42f).dp
@@ -853,6 +953,8 @@ private fun MultitrackTimelineView(
                                     clip = clip,
                                     selected = clip.id == selectedClipId,
                                     trackLocked = track.locked,
+                                    orderedTracks = orderedTracks,
+                                    avgRowStepPx = avgRowStepPx,
                                     viewportState = viewportState,
                                     pxPerMs = pxPerMs,
                                     onClick = { onSelectClip(clip.id) },
@@ -891,32 +993,65 @@ private fun MultitrackTimelineView(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TrackControlPill(
     track: TimelineTrack,
     onToggleVisible: () -> Unit,
     onToggleLock: () -> Unit,
-    onToggleMute: () -> Unit
+    onToggleMute: () -> Unit,
+    onToggleSolo: () -> Unit,
+    onOpenTrackOptions: () -> Unit
 ) {
     val isAudio = track.type == TrackType.AUDIO.name
+    val typeAccent = when (track.type) {
+        TrackType.AUDIO.name -> Color(0xFF8B5CF6)
+        TrackType.TEXT.name -> RkTrackTextAccent
+        TrackType.SUBTITLE.name -> Color(0xFF22D3EE)
+        TrackType.OVERLAY.name, TrackType.IMAGE.name -> RkTrackOverlayAccent
+        TrackType.EFFECT.name -> RkTrackEffectAccent
+        else -> RkNeonRed
+    }
     Column(
         modifier = Modifier
-            .fillMaxWidth()
-            .height(50.dp)
-            .padding(horizontal = 4.dp, vertical = 1.dp)
+            .fillMaxSize()
+            .padding(horizontal = 3.dp, vertical = 1.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(RkPanelElevated)
-            .border(0.5.dp, RkBorder, RoundedCornerShape(8.dp))
-            .padding(horizontal = 4.dp, vertical = 2.dp),
-        verticalArrangement = Arrangement.Center
+            .border(
+                width = if (track.solo) 1.dp else 0.5.dp,
+                color = if (track.solo) RkProGold else RkBorder,
+                shape = RoundedCornerShape(8.dp)
+            )
+            .combinedClickable(
+                onClick = onOpenTrackOptions,
+                onLongClick = onOpenTrackOptions
+            )
+            .padding(horizontal = 4.dp, vertical = 2.dp)
+            .testTag("track_header_${track.id}"),
+        verticalArrangement = Arrangement.SpaceEvenly
     ) {
-        Text(
-            text = track.name,
-            style = MaterialTheme.typography.labelSmall,
-            color = RkTextSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(typeAccent)
+            )
+            Text(
+                text = track.name,
+                style = MaterialTheme.typography.labelSmall,
+                fontSize = 9.5.sp,
+                color = if (track.visible) RkTextPrimary else RkTextSecondary.copy(alpha = 0.5f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceEvenly,
@@ -928,16 +1063,29 @@ private fun TrackControlPill(
                     contentDescription = stringResource(R.string.cd_track_mute),
                     tint = if (track.muted) RkNeonRed else RkTextPrimary,
                     modifier = Modifier
-                        .size(16.dp)
+                        .size(15.dp)
                         .clickable(onClick = onToggleMute)
                 )
+                Surface(
+                    onClick = onToggleSolo,
+                    shape = RoundedCornerShape(3.dp),
+                    color = if (track.solo) RkProGold else RkBackground
+                ) {
+                    Text(
+                        text = "S",
+                        fontSize = 8.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (track.solo) Color.Black else RkTextSecondary,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                    )
+                }
             } else {
                 Icon(
                     imageVector = if (track.visible) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
                     contentDescription = stringResource(R.string.cd_track_visibility),
                     tint = if (track.visible) RkTextPrimary else RkTextSecondary,
                     modifier = Modifier
-                        .size(16.dp)
+                        .size(15.dp)
                         .clickable(onClick = onToggleVisible)
                 )
             }
@@ -946,7 +1094,7 @@ private fun TrackControlPill(
                 contentDescription = stringResource(R.string.cd_track_lock),
                 tint = if (track.locked) RkProGold else RkTextSecondary,
                 modifier = Modifier
-                    .size(15.dp)
+                    .size(14.dp)
                     .clickable(onClick = onToggleLock)
             )
         }
@@ -959,30 +1107,43 @@ private fun TimelineClipBlock(
     clip: TimelineClip,
     selected: Boolean,
     trackLocked: Boolean,
+    orderedTracks: List<TimelineTrack>,
+    avgRowStepPx: Float,
     viewportState: TimelineViewportState,
     pxPerMs: Float,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onUpdateClipTimeline: (clipId: String, startMs: Long, durationMs: Long, sourceTrimStartMs: Long, recordUndo: Boolean) -> Unit,
+    onUpdateClipTimeline: (
+        clipId: String,
+        startMs: Long,
+        durationMs: Long,
+        sourceTrimStartMs: Long,
+        recordUndo: Boolean,
+        targetTrackId: String?
+    ) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val latestClip by rememberUpdatedState(clip)
     val latestPxPerMs by rememberUpdatedState(pxPerMs)
     val latestSelected by rememberUpdatedState(selected)
     val latestLocked by rememberUpdatedState(trackLocked)
+    val latestTracks by rememberUpdatedState(orderedTracks)
+    val latestRowStepPx by rememberUpdatedState(avgRowStepPx)
     val latestOnUpdate by rememberUpdatedState(onUpdateClipTimeline)
 
     val bgColor = when (clip.trackType) {
         TrackType.AUDIO.name -> RkTrackAudio
         TrackType.TEXT.name -> RkTrackText
-        TrackType.OVERLAY.name -> RkTrackOverlay
+        TrackType.SUBTITLE.name -> Color(0xFF0E3440)
+        TrackType.OVERLAY.name, TrackType.IMAGE.name -> RkTrackOverlay
         TrackType.EFFECT.name -> RkTrackEffect
         else -> RkTrackVideo
     }
     val accent = when (clip.trackType) {
         TrackType.AUDIO.name -> Color(0xFF8B5CF6)
         TrackType.TEXT.name -> RkTrackTextAccent
-        TrackType.OVERLAY.name -> RkTrackOverlayAccent
+        TrackType.SUBTITLE.name -> Color(0xFF22D3EE)
+        TrackType.OVERLAY.name, TrackType.IMAGE.name -> RkTrackOverlayAccent
         TrackType.EFFECT.name -> RkTrackEffectAccent
         else -> RkNeonRed
     }
@@ -997,7 +1158,7 @@ private fun TimelineClipBlock(
                 color = if (selected) RkNeonRed else accent.copy(alpha = 0.55f),
                 shape = RoundedCornerShape(8.dp)
             )
-            // Selected unlocked clip body can be dragged horizontally without conflicting with unselected timeline scroll!
+            // Selected unlocked clip body can be dragged BOTH horizontally (time) AND vertically (across compatible unlocked tracks)!
             .pointerInput(clip.id, viewportState) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -1006,8 +1167,10 @@ private fun TimelineClipBlock(
                     var accumX = 0f
                     var accumY = 0f
                     var totalDxPx = 0f
+                    var totalDyPx = 0f
                     val slop = viewConfiguration.touchSlop
                     val initialClip = latestClip
+                    val initialTrackIdx = latestTracks.indexOfFirst { it.id == initialClip.trackId }
 
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Main)
@@ -1019,7 +1182,7 @@ private fun TimelineClipBlock(
                         if (!dragging) {
                             accumX += kotlin.math.abs(delta.x)
                             accumY += kotlin.math.abs(delta.y)
-                            if (accumX > slop && accumX > accumY * 1.2f) {
+                            if (accumX > slop || accumY > slop * 1.35f) {
                                 dragging = true
                                 viewportState.interactionMode = TimelineInteractionMode.DRAGGING_CLIP
                                 // Record single undo snapshot at start of clip move
@@ -1028,23 +1191,39 @@ private fun TimelineClipBlock(
                                     initialClip.startMs,
                                     initialClip.durationMs,
                                     initialClip.sourceTrimStartMs,
-                                    true
+                                    true,
+                                    null
                                 )
-                            } else if (accumY > slop && accumY >= accumX) {
-                                break
                             }
                         }
-                        if (dragging && delta.x != 0f) {
+                        if (dragging && (delta.x != 0f || delta.y != 0f)) {
                             active.consume()
                             totalDxPx += delta.x
+                            totalDyPx += delta.y
                             val deltaMs = (totalDxPx / latestPxPerMs.coerceAtLeast(0.0001f)).toLong()
                             val nextStart = (initialClip.startMs + deltaMs).coerceAtLeast(0L)
+
+                            val rowDelta = (totalDyPx / latestRowStepPx.coerceAtLeast(36f)).roundToInt()
+                            var resolvedTrackId: String? = null
+                            if (rowDelta != 0 && initialTrackIdx >= 0) {
+                                val tracks = latestTracks
+                                val desiredIdx = (initialTrackIdx + rowDelta).coerceIn(0, tracks.lastIndex)
+                                val candidate = tracks.getOrNull(desiredIdx)
+                                if (candidate != null &&
+                                    candidate.id != latestClip.trackId &&
+                                    !candidate.locked &&
+                                    MultitrackTimelineEngine.canTrackAcceptClip(candidate.type, initialClip)
+                                ) {
+                                    resolvedTrackId = candidate.id
+                                }
+                            }
                             latestOnUpdate(
                                 initialClip.id,
                                 nextStart,
                                 initialClip.durationMs,
                                 initialClip.sourceTrimStartMs,
-                                false
+                                false,
+                                resolvedTrackId
                             )
                         }
                     }
@@ -1059,7 +1238,10 @@ private fun TimelineClipBlock(
             )
             .testTag("timeline_clip_${clip.id}")
     ) {
-        if (clip.trackType == TrackType.VIDEO.name && clip.thumbnailPaths.isNotEmpty()) {
+        val isVisualMediaClip = clip.trackType == TrackType.VIDEO.name ||
+            clip.trackType == TrackType.IMAGE.name ||
+            clip.trackType == TrackType.OVERLAY.name
+        if (isVisualMediaClip && clip.thumbnailPaths.isNotEmpty()) {
             Row(modifier = Modifier.fillMaxSize()) {
                 clip.thumbnailPaths.take(5).forEach { path ->
                     val f = File(path)
@@ -1092,7 +1274,7 @@ private fun TimelineClipBlock(
             )
         }
 
-        // Clip Label + Speed/Keyframe badges
+        // Clip Label + Speed/Keyframe/Group/Blend badges
         Row(
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -1102,6 +1284,8 @@ private fun TimelineClipBlock(
         ) {
             if (clip.trackType == TrackType.AUDIO.name) {
                 Icon(Icons.Filled.MusicNote, null, tint = RkTextPrimary, modifier = Modifier.size(11.dp))
+            } else if (clip.trackType == TrackType.SUBTITLE.name) {
+                Icon(Icons.Filled.Subtitles, null, tint = Color(0xFF22D3EE), modifier = Modifier.size(11.dp))
             }
             Text(
                 text = clip.title,
@@ -1112,6 +1296,12 @@ private fun TimelineClipBlock(
             )
             if (clip.speed != 1f) {
                 Text("${"%.1f".format(clip.speed)}x", style = MaterialTheme.typography.labelSmall, color = RkProGold)
+            }
+            if (!clip.groupId.isNullOrBlank()) {
+                Text("GRP", fontSize = 8.5.sp, fontWeight = FontWeight.Bold, color = RkProGold)
+            }
+            if (clip.blendMode != BlendModeOption.NORMAL.name) {
+                Text(clip.blendMode.take(3), fontSize = 8.5.sp, color = RkTrackOverlayAccent)
             }
             if (clip.effectsStack.isNotEmpty()) {
                 Text("FX${clip.effectsStack.size}", fontSize = 9.sp, color = RkNeonRed)
@@ -1142,7 +1332,9 @@ private fun TimelineClipBlock(
                 clip = clip,
                 viewportState = viewportState,
                 pxPerMs = pxPerMs,
-                onUpdateClipTimeline = onUpdateClipTimeline,
+                onUpdateClipTimeline = { id, start, dur, trim, undo ->
+                    onUpdateClipTimeline(id, start, dur, trim, undo, null)
+                },
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .testTag("timeline_clip_trim_left_${clip.id}")
@@ -1152,7 +1344,9 @@ private fun TimelineClipBlock(
                 clip = clip,
                 viewportState = viewportState,
                 pxPerMs = pxPerMs,
-                onUpdateClipTimeline = onUpdateClipTimeline,
+                onUpdateClipTimeline = { id, start, dur, trim, undo ->
+                    onUpdateClipTimeline(id, start, dur, trim, undo, null)
+                },
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .testTag("timeline_clip_trim_right_${clip.id}")
@@ -1316,20 +1510,55 @@ private fun InspectorDrawer(
                     if (clip == null) {
                         Text("Select a clip on the timeline to transform.", style = MaterialTheme.typography.bodySmall, color = RkTextSecondary)
                     } else {
-                        RkLabeledSlider("Scale / Crop Zoom", clip.scale, 0.3f..2.5f, "${"%.2f".format(clip.scale)}x", { v -> viewModel.updateSelectedClip { it.copy(scale = v) } })
-                        RkLabeledSlider("Opacity", clip.opacity, 0.1f..1f, "${(clip.opacity * 100).toInt()}%", { v -> viewModel.updateSelectedClip { it.copy(opacity = v) } })
+                        RkLabeledSlider("Scale / Crop Zoom", clip.scale, 0.25f..3.0f, "${"%.2f".format(clip.scale)}x", { v -> viewModel.updateSelectedClip { it.copy(scale = v) } })
+                        RkLabeledSlider("Opacity", clip.opacity, 0.05f..1f, "${(clip.opacity * 100).toInt()}%", { v -> viewModel.updateSelectedClip { it.copy(opacity = v) } })
                         RkLabeledSlider("Rotation", clip.rotationDeg, 0f..360f, "${clip.rotationDeg.toInt()}°", { v -> viewModel.updateSelectedClip { it.copy(rotationDeg = v) } })
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { viewModel.toggleFlipH() }) {
-                                Icon(Icons.Filled.Flip, null, tint = RkTextPrimary, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Flip H", color = RkTextPrimary, fontSize = 12.sp)
+                        val maxDurSec = (maxOf(clip.sourceDurationMs, clip.durationMs, 15_000L) / 1000f).coerceAtMost(120f)
+                        RkLabeledSlider(
+                            label = "Clip Duration",
+                            value = (clip.durationMs / 1000f).coerceIn(0.2f, maxDurSec),
+                            valueRange = 0.2f..maxDurSec,
+                            displayValue = "${"%.1f".format(clip.durationMs / 1000f)}s",
+                            onValueChange = { sec -> viewModel.setSelectedClipDuration((sec * 1000f).toLong()) }
+                        )
+                        Text("Blend Mode", style = MaterialTheme.typography.labelSmall, color = RkTextSecondary)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(BlendModeOption.entries) { bm ->
+                                FilterChip(
+                                    selected = clip.blendMode == bm.name,
+                                    onClick = { viewModel.setSelectedClipBlendMode(bm) },
+                                    label = { Text(bm.label, fontSize = 11.sp) },
+                                    colors = FilterChipDefaults.filterChipColors(selectedContainerColor = RkPrimaryRed)
+                                )
                             }
-                            OutlinedButton(onClick = { viewModel.toggleFlipV() }) {
-                                Text("Flip V", color = RkTextPrimary, fontSize = 12.sp)
+                        }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            item {
+                                OutlinedButton(onClick = { viewModel.toggleFlipH() }) {
+                                    Icon(Icons.Filled.Flip, null, tint = RkTextPrimary, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Flip H", color = RkTextPrimary, fontSize = 11.sp)
+                                }
                             }
-                            OutlinedButton(onClick = { viewModel.trimSelectedClip(0L, -500L) }) {
-                                Text("Trim -0.5s", color = RkTextPrimary, fontSize = 12.sp)
+                            item {
+                                OutlinedButton(onClick = { viewModel.toggleFlipV() }) {
+                                    Text("Flip V", color = RkTextPrimary, fontSize = 11.sp)
+                                }
+                            }
+                            item {
+                                OutlinedButton(onClick = { viewModel.moveSelectedClipToAdjacentTrack(true) }) {
+                                    Text("Track ↑", color = RkTextPrimary, fontSize = 11.sp)
+                                }
+                            }
+                            item {
+                                OutlinedButton(onClick = { viewModel.moveSelectedClipToAdjacentTrack(false) }) {
+                                    Text("Track ↓", color = RkTextPrimary, fontSize = 11.sp)
+                                }
+                            }
+                            item {
+                                OutlinedButton(onClick = { viewModel.trimSelectedClip(0L, -500L) }) {
+                                    Text("Trim -0.5s", color = RkTextPrimary, fontSize = 11.sp)
+                                }
                             }
                         }
                     }
@@ -1338,16 +1567,22 @@ private fun InspectorDrawer(
                 ActiveInspectorPanel.TEXT_EDITOR -> {
                     val textStyle = selectedClip?.textStyle
                     if (textStyle == null) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { viewModel.addTextClip("RKEIDT TITLE", "Cinema Title", TextAnimationPreset.NEON_GLOW) },
-                                colors = ButtonDefaults.buttonColors(containerColor = RkPrimaryRed)
-                            ) { Text("+ Title") }
-                            OutlinedButton(onClick = { viewModel.addTextClip("Lower Third • Editor", "Lower Third", TextAnimationPreset.SLIDE_UP) }) {
-                                Text("+ Lower Third", color = RkTextPrimary)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            item {
+                                Button(
+                                    onClick = { viewModel.addTextClip("RK DAVINCI", "Cinema Title", TextAnimationPreset.NEON_GLOW) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = RkPrimaryRed)
+                                ) { Text("+ Title") }
                             }
-                            OutlinedButton(onClick = { viewModel.addTextClip("Subtitle Caption", "Caption", TextAnimationPreset.TYPEWRITER) }) {
-                                Text("+ Caption", color = RkTextPrimary)
+                            item {
+                                OutlinedButton(onClick = { viewModel.addTextClip("Lower Third • Editor", "Lower Third", TextAnimationPreset.SLIDE_UP) }) {
+                                    Text("+ Lower Third", color = RkTextPrimary)
+                                }
+                            }
+                            item {
+                                OutlinedButton(onClick = { viewModel.addSubtitleClip("Subtitle Caption") }) {
+                                    Text("+ Subtitle", color = RkTextPrimary)
+                                }
                             }
                         }
                     } else {
@@ -1462,31 +1697,84 @@ private fun InspectorDrawer(
                 }
 
                 ActiveInspectorPanel.TRACKS_MANAGER -> {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TrackType.entries.forEach { t ->
+                    var renamingTrack by remember { mutableStateOf<TimelineTrack?>(null) }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(TrackType.entries) { t ->
                             FilterChip(
                                 selected = false,
                                 onClick = { viewModel.addTrack(t) },
-                                label = { Text("+ ${t.label}", fontSize = 11.sp) }
+                                label = { Text("+ ${t.label}", fontSize = 11.sp) },
+                                modifier = Modifier.testTag("tracks_mgr_add_${t.name.lowercase()}")
                             )
                         }
                     }
-                    project.tracks.sortedBy { it.orderIndex }.take(5).forEach { track ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(track.name, style = MaterialTheme.typography.bodySmall, color = RkTextPrimary)
-                            Row {
-                                IconButton(onClick = { viewModel.reorderTrack(track.id, true) }, modifier = Modifier.size(28.dp)) {
-                                    Icon(Icons.Filled.ArrowUpward, "Move track up", tint = RkTextSecondary, modifier = Modifier.size(16.dp))
-                                }
-                                IconButton(onClick = { viewModel.reorderTrack(track.id, false) }, modifier = Modifier.size(28.dp)) {
-                                    Icon(Icons.Filled.ArrowDownward, "Move track down", tint = RkTextSecondary, modifier = Modifier.size(16.dp))
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 210.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        val sortedTracks = project.tracks.sortedBy { it.orderIndex }
+                        items(sortedTracks, key = { it.id }) { track ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = RkBackground,
+                                border = BorderStroke(0.5.dp, RkBorder)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = track.name,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = RkTextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${track.type} • ${track.heightDp.roundToInt()}dp",
+                                            fontSize = 9.5.sp,
+                                            color = RkTextSecondary
+                                        )
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(onClick = { renamingTrack = track }, modifier = Modifier.size(28.dp)) {
+                                            Icon(Icons.Filled.Edit, "Rename track", tint = RkTextSecondary, modifier = Modifier.size(15.dp))
+                                        }
+                                        IconButton(onClick = { viewModel.duplicateTrack(track.id) }, modifier = Modifier.size(28.dp)) {
+                                            Icon(Icons.Filled.ContentCopy, "Duplicate track", tint = RkTextSecondary, modifier = Modifier.size(15.dp))
+                                        }
+                                        IconButton(onClick = { viewModel.reorderTrack(track.id, true) }, modifier = Modifier.size(28.dp)) {
+                                            Icon(Icons.Filled.ArrowUpward, "Move track up", tint = RkTextSecondary, modifier = Modifier.size(15.dp))
+                                        }
+                                        IconButton(onClick = { viewModel.reorderTrack(track.id, false) }, modifier = Modifier.size(28.dp)) {
+                                            Icon(Icons.Filled.ArrowDownward, "Move track down", tint = RkTextSecondary, modifier = Modifier.size(15.dp))
+                                        }
+                                        if (sortedTracks.size > 1) {
+                                            IconButton(onClick = { viewModel.deleteTrack(track.id) }, modifier = Modifier.size(28.dp)) {
+                                                Icon(Icons.Filled.Delete, "Delete track", tint = RkNeonRed, modifier = Modifier.size(15.dp))
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
+                    }
+                    renamingTrack?.let { tr ->
+                        RenameTrackDialog(
+                            track = tr,
+                            onConfirm = { newName ->
+                                viewModel.renameTrack(tr.id, newName)
+                                renamingTrack = null
+                            },
+                            onDismiss = { renamingTrack = null }
+                        )
                     }
                 }
 
@@ -1534,7 +1822,7 @@ private fun VideoClipContextBottomSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val actions = remember(clip.reversed, clip.stabilizationStrength, clip.audioLinked) {
+    val actions = remember(clip.reversed, clip.stabilizationStrength, clip.audioLinked, clip.groupId) {
         listOf(
             TimelineContextMenuItem("split", "Split", Icons.Filled.ContentCut),
             TimelineContextMenuItem("cut", "Cut", Icons.Filled.ContentCut),
@@ -1544,16 +1832,18 @@ private fun VideoClipContextBottomSheet(
             TimelineContextMenuItem("delete", "Delete", Icons.Filled.Delete, accent = true),
             TimelineContextMenuItem("trim", "Trim -0.5s", Icons.Filled.Tune),
             TimelineContextMenuItem("ripple_delete", "Ripple Delete", Icons.Filled.Delete, accent = true),
+            TimelineContextMenuItem("move_track_up", "Move Track ↑", Icons.Filled.ArrowUpward),
+            TimelineContextMenuItem("move_track_down", "Move Track ↓", Icons.Filled.ArrowDownward),
             TimelineContextMenuItem("detach_audio", "Detach Audio", Icons.Filled.AudioFile),
             TimelineContextMenuItem("replace", "Replace Clip", Icons.Filled.FindReplace),
             TimelineContextMenuItem("speed", "Speed", Icons.Filled.Speed),
             TimelineContextMenuItem("reverse", if (clip.reversed) "Un-Reverse" else "Reverse", Icons.Filled.Replay),
             TimelineContextMenuItem("freeze", "Freeze Frame", Icons.Filled.PauseCircle),
-            TimelineContextMenuItem("crop", "Crop", Icons.Filled.Crop),
+            TimelineContextMenuItem("crop", "Crop & Blend", Icons.Filled.Crop),
             TimelineContextMenuItem("transform", "Transform", Icons.Filled.Transform),
             TimelineContextMenuItem("stabilize", if (clip.stabilizationStrength > 0.05f) "Stab: ${(clip.stabilizationStrength * 100).toInt()}%" else "Stabilization", Icons.Filled.AutoFixHigh),
             TimelineContextMenuItem("marker", "Add Marker", Icons.Filled.BookmarkAdd),
-            TimelineContextMenuItem("group", "Group", Icons.Filled.FolderCopy),
+            TimelineContextMenuItem("group", if (clip.groupId.isNullOrBlank()) "Group" else "Ungroup", Icons.Filled.FolderCopy),
             TimelineContextMenuItem("link_audio", if (clip.audioLinked) "Unlink Audio" else "Link Audio", if (clip.audioLinked) Icons.Filled.LinkOff else Icons.Filled.Link)
         )
     }
@@ -1606,6 +1896,8 @@ private fun VideoClipContextBottomSheet(
                                 "delete" -> viewModel.deleteSelectedClip(ripple = false)
                                 "trim" -> viewModel.trimSelectedClip(0L, -500L)
                                 "ripple_delete" -> viewModel.deleteSelectedClip(ripple = true)
+                                "move_track_up" -> viewModel.moveSelectedClipToAdjacentTrack(true)
+                                "move_track_down" -> viewModel.moveSelectedClipToAdjacentTrack(false)
                                 "detach_audio" -> viewModel.detachAudioFromClip(clip.id)
                                 "replace" -> { onReplaceClip(); return@Surface }
                                 "speed" -> viewModel.setInspector(ActiveInspectorPanel.SPEED)
@@ -1614,7 +1906,10 @@ private fun VideoClipContextBottomSheet(
                                 "crop", "transform" -> viewModel.setInspector(ActiveInspectorPanel.CROP_TRANSFORM)
                                 "stabilize" -> viewModel.setClipStabilization(clip.id, if (clip.stabilizationStrength > 0.05f) 0f else 0.65f)
                                 "marker" -> viewModel.addMarkerAt(clip.startMs, clip.title.take(12))
-                                "group" -> viewModel.groupClip(clip.id, "Group 1")
+                                "group" -> {
+                                    if (clip.groupId.isNullOrBlank()) viewModel.groupClip(clip.id, "Group 1")
+                                    else viewModel.ungroupClip(clip.id)
+                                }
                                 "link_audio" -> viewModel.toggleLinkAudio(clip.id)
                             }
                             onDismiss()
@@ -1651,8 +1946,10 @@ private fun EmptyTimelineContextBottomSheet(
     val actions = listOf(
         TimelineContextMenuItem("add_video", "Add Video Track", Icons.Filled.Movie),
         TimelineContextMenuItem("add_audio", "Add Audio Track", Icons.Filled.MusicNote),
-        TimelineContextMenuItem("add_text", "Add Text Track", Icons.Filled.TextFields),
+        TimelineContextMenuItem("add_overlay", "Add Overlay Track", Icons.Filled.Layers),
         TimelineContextMenuItem("add_image", "Add Image Track", Icons.Filled.Image),
+        TimelineContextMenuItem("add_text", "Add Text Track", Icons.Filled.TextFields),
+        TimelineContextMenuItem("add_subtitle", "Add Subtitle Track", Icons.Filled.Subtitles),
         TimelineContextMenuItem("add_adj", "Add Adjustment Layer", Icons.Filled.Layers, accent = true),
         TimelineContextMenuItem("paste", "Paste Clip", Icons.Filled.ContentPaste),
         TimelineContextMenuItem("add_marker", "Add Marker", Icons.Filled.BookmarkAdd)
@@ -1687,7 +1984,7 @@ private fun EmptyTimelineContextBottomSheet(
                 columns = GridCells.Adaptive(minSize = 132.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp).testTag("empty_timeline_context_grid")
+                modifier = Modifier.fillMaxWidth().heightIn(max = 330.dp).testTag("empty_timeline_context_grid")
             ) {
                 items(actions, key = { it.id }) { act ->
                     Surface(
@@ -1695,8 +1992,10 @@ private fun EmptyTimelineContextBottomSheet(
                             when (act.id) {
                                 "add_video" -> viewModel.addTrack(TrackType.VIDEO)
                                 "add_audio" -> viewModel.addTrack(TrackType.AUDIO)
-                                "add_text" -> viewModel.addTrack(TrackType.TEXT)
+                                "add_overlay" -> viewModel.addTrack(TrackType.OVERLAY)
                                 "add_image" -> viewModel.addImageTrack()
+                                "add_text" -> viewModel.addTrack(TrackType.TEXT)
+                                "add_subtitle" -> viewModel.addTrack(TrackType.SUBTITLE)
                                 "add_adj" -> viewModel.addAdjustmentLayerAt(timeMs)
                                 "paste" -> viewModel.pasteClipAtPlayhead()
                                 "add_marker" -> viewModel.addMarkerAt(timeMs)
@@ -1722,4 +2021,181 @@ private fun EmptyTimelineContextBottomSheet(
             Spacer(Modifier.height(14.dp))
         }
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TrackOptionsBottomSheet(
+    track: TimelineTrack,
+    canDelete: Boolean,
+    viewModel: EditorViewModel,
+    onRequestRename: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var heightValue by remember(track.id, track.heightDp) { mutableFloatStateOf(track.heightDp) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = RkPanel,
+        contentColor = RkTextPrimary
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text("Track • ${track.name}", style = MaterialTheme.typography.titleSmall, color = RkTextPrimary)
+                    Text("${track.type} Track • Order #${track.orderIndex + 1}", style = MaterialTheme.typography.labelSmall, color = RkSoftRed)
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Filled.Close, "Close track options", tint = RkTextSecondary)
+                }
+            }
+            HorizontalDivider(color = RkBorder)
+
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Track Height", style = MaterialTheme.typography.labelMedium, color = RkTextSecondary)
+                    Text("${heightValue.roundToInt()} dp", style = MaterialTheme.typography.labelMedium, fontFamily = JetBrainsMonoFontFamily, color = RkTextPrimary)
+                }
+                Slider(
+                    value = heightValue,
+                    onValueChange = { v ->
+                        heightValue = v
+                        viewModel.setTrackHeight(track.id, v)
+                    },
+                    valueRange = MultitrackTimelineEngine.MIN_TRACK_HEIGHT_DP..MultitrackTimelineEngine.MAX_TRACK_HEIGHT_DP,
+                    colors = SliderDefaults.colors(
+                        thumbColor = RkNeonRed,
+                        activeTrackColor = RkPrimaryRed
+                    )
+                )
+            }
+
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                item {
+                    OutlinedButton(onClick = onRequestRename) {
+                        Icon(Icons.Filled.Edit, null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Rename", fontSize = 11.sp, color = RkTextPrimary)
+                    }
+                }
+                item {
+                    OutlinedButton(onClick = { viewModel.duplicateTrack(track.id); onDismiss() }) {
+                        Icon(Icons.Filled.ContentCopy, null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Duplicate", fontSize = 11.sp, color = RkTextPrimary)
+                    }
+                }
+                item {
+                    OutlinedButton(onClick = { viewModel.reorderTrack(track.id, true) }) {
+                        Icon(Icons.Filled.ArrowUpward, null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text("Up", fontSize = 11.sp, color = RkTextPrimary)
+                    }
+                }
+                item {
+                    OutlinedButton(onClick = { viewModel.reorderTrack(track.id, false) }) {
+                        Icon(Icons.Filled.ArrowDownward, null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text("Down", fontSize = 11.sp, color = RkTextPrimary)
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { viewModel.toggleTrackLocked(track.id) },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(if (track.locked) "Unlock" else "Lock", fontSize = 11.sp, color = RkTextPrimary)
+                }
+                if (track.type == TrackType.AUDIO.name) {
+                    OutlinedButton(
+                        onClick = { viewModel.toggleTrackMuted(track.id) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (track.muted) "Unmute" else "Mute", fontSize = 11.sp, color = RkTextPrimary)
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.toggleTrackSolo(track.id) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (track.solo) "Unsolo" else "Solo", fontSize = 11.sp, color = RkProGold)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = { viewModel.toggleTrackVisible(track.id) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (track.visible) "Hide Track" else "Show Track", fontSize = 11.sp, color = RkTextPrimary)
+                    }
+                }
+            }
+
+            if (canDelete) {
+                Button(
+                    onClick = { viewModel.deleteTrack(track.id); onDismiss() },
+                    colors = ButtonDefaults.buttonColors(containerColor = RkNeonRed),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Filled.Delete, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Delete Track & Its Clips")
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+    }
+}
+
+@Composable
+private fun RenameTrackDialog(
+    track: TimelineTrack,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var name by remember(track.id) { mutableStateOf(track.name) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = RkPanel,
+        title = { Text("Rename Track", color = RkTextPrimary) },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it.take(28) },
+                label = { Text("Track Name") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = { if (name.isNotBlank()) onConfirm(name) },
+                colors = ButtonDefaults.buttonColors(containerColor = RkPrimaryRed)
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = RkTextSecondary)
+            }
+        }
+    )
 }
