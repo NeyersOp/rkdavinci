@@ -1,0 +1,6 @@
+{
+  "name": "RK DaVinci",
+  "description": "RK DaVinci (Made by RKB) — Professional Android mobile video editor with Edit, Fusion, Color, Fairlight, AI Studio, and live preview libraries.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

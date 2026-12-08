@@ -1,0 +1,34 @@
+<resources>
+    <string name="app_name">RK DaVinci</string>
+    <string name="brand_tagline">Made by RKB</string>
+    <string name="cd_app_logo">RK DaVinci logo</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_settings">Open settings</string>
+    <string name="cd_notifications">View notifications</string>
+    <string name="cd_profile">User profile</string>
+    <string name="cd_pro_badge">RK DaVinci Pro status</string>
+    <string name="cd_play">Play timeline</string>
+    <string name="cd_pause">Pause timeline</string>
+    <string name="cd_fullscreen">Toggle fullscreen preview</string>
+    <string name="cd_undo">Undo last action</string>
+    <string name="cd_redo">Redo last action</string>
+    <string name="cd_save">Save project</string>
+    <string name="cd_export">Open Deliver export</string>
+    <string name="cd_add_media">Add media to timeline</string>
+    <string name="cd_toggle_sidebar">Collapse or expand sidebar</string>
+    <string name="cd_track_visibility">Toggle track visibility</string>
+    <string name="cd_track_lock">Toggle track lock</string>
+    <string name="cd_track_mute">Toggle track mute</string>
+    <string name="cd_zoom_in">Zoom timeline in</string>
+    <string name="cd_zoom_out">Zoom timeline out</string>
+    <string name="cd_snap_toggle">Toggle timeline snapping</string>
+    <string name="cd_keyframe">Add or toggle keyframe</string>
+    <string name="cd_reset_color">Reset color grading</string>
+    <string name="cd_compare_before_after">Toggle before and after comparison</string>
+    <string name="auth_continue_google">Continue with Google</string>
+    <string name="auth_continue_guest">Continue as Guest</string>
+    <string name="auth_guest_note">Use RK DaVinci without creating an account.</string>
+    <string name="auth_guest_local_warning">Guest projects are saved locally on this device and may be lost if you uninstall RK DaVinci or clear app data. Sign in anytime in Settings to link your account.</string>
+    <string name="settings_link_account">Sign in / Link Account</string>
+    <string name="cd_guest_icon">Guest session</string>
+</resources>

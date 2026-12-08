@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <!-- Preserve lightweight project database and user preferences -->
+        <include domain="database" path="." />
+        <include domain="sharedpref" path="." />
+        <include domain="file" path="datastore" />
+        <!-- Exclude large raw video/audio media, exports, and regenerable thumbnails -->
+        <exclude domain="file" path="exports" />
+        <exclude domain="file" path="rkeidt_media" />
+        <exclude domain="file" path="rkeidt_luts" />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="database" path="." />
+        <include domain="sharedpref" path="." />
+        <include domain="file" path="datastore" />
+        <include domain="file" path="rkeidt_luts" />
+        <exclude domain="file" path="exports" />
+    </device-transfer>
+</data-extraction-rules>
